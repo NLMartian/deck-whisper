@@ -1,0 +1,10 @@
+{
+  "name": "Deck Whisper",
+  "author": "Deck Whisper contributors",
+  "flags": [],
+  "api_version": 1,
+  "publish": {
+    "tags": ["audio", "accessibility"],
+    "description": "Steam Deck 流式普通话离线语音输入，支持 Dota 2 中文术语纠错。"
+  }
+}
