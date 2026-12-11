@@ -130,7 +130,7 @@ class Controller:
                         break
         finally:
             loop.remove_reader(fd)
-            if pressed:
+            if seen:
                 self.on_disconnect()
             self.on_status("waiting" if self.mask else "disabled")
         if not self.changed.is_set():

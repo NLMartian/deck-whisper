@@ -9,6 +9,7 @@ from deck_whisper.dota2 import APP_ID as DOTA2_APP_ID
 from deck_whisper.gamescope import (
     DISPLAY_ERRORS, Clipboard, GamescopeError, Keyboard, game_focus, gamescope_display, xtest_paste,
 )
+from deck_whisper.keyboard_shortcut import KEY_SHORTCUTS, KeyboardShortcut
 from deck_whisper.speech import SpeechError, recognize
 
 
@@ -29,13 +30,21 @@ class Plugin:
         self.clipboard = None
         self.pending_toast = ""
         self.updated = asyncio.Event()
-        self.controller = Controller(self._press, self._release, self._disconnect, self._controller_status)
-        self._configure_controller()
+        self.controller = Controller(
+            self._press, self._release, lambda: self._disconnect(False),
+            lambda status: self._shortcut_status(False, status),
+        )
+        self.keyboard_shortcut = KeyboardShortcut(
+            self._press, self._release, lambda: self._disconnect(True),
+            lambda status: self._shortcut_status(True, status),
+        )
+        self._configure_shortcut()
         self.controller_task = asyncio.create_task(self.controller.run())
+        self.keyboard_task = asyncio.create_task(self.keyboard_shortcut.run())
         self.events_task = asyncio.create_task(self._send_updates())
 
     async def _unload(self):
-        tasks = (self.controller_task, self.events_task, self.job)
+        tasks = (self.controller_task, self.keyboard_task, self.events_task, self.job)
         active = [task for task in tasks if task is not None]
         for task in active:
             task.cancel()
@@ -55,14 +64,26 @@ class Plugin:
         enabled = stored.get("enabled")
         shortcut = stored.get("shortcut")
         dota_terms = stored.get("dota_terms")
+        mode = stored.get("recording_mode")
         return {
             "enabled": enabled if isinstance(enabled, bool) else True,
-            "shortcut": shortcut if isinstance(shortcut, str) and shortcut in SHORTCUTS else "L4",
+            "shortcut": shortcut if self._valid_shortcut(shortcut) else "L4",
             "dota_terms": dota_terms if isinstance(dota_terms, bool) else True,
+            "recording_mode": mode if mode in ("hold", "toggle") else "hold",
         }
 
-    def _configure_controller(self):
-        self.controller.configure(self.settings["shortcut"] if self.settings["enabled"] else None)
+    @staticmethod
+    def _valid_shortcut(shortcut):
+        return isinstance(shortcut, str) and (shortcut in SHORTCUTS or shortcut in KEY_SHORTCUTS)
+
+    def _configure_shortcut(self):
+        shortcut = self.settings["shortcut"] if self.settings["enabled"] else None
+        self.controller.configure(shortcut if shortcut in SHORTCUTS else None)
+        self.keyboard_shortcut.configure(shortcut if shortcut in KEY_SHORTCUTS else None)
+        if not shortcut:
+            self.controller_status = "disabled"
+        else:
+            self.controller_status = "waiting_game" if shortcut in KEY_SHORTCUTS else "waiting"
 
     def _snapshot(self):
         return {
@@ -91,23 +112,31 @@ class Plugin:
     async def get_status(self):
         return self._snapshot()
 
-    async def set_settings(self, enabled, shortcut, dota_terms=None):
+    async def get_keyboard_keys(self):
+        return list(KEY_SHORTCUTS)
+
+    async def set_settings(self, enabled, shortcut, dota_terms=None, recording_mode=None):
         if dota_terms is None:
             dota_terms = self.settings["dota_terms"]
-        if (not isinstance(enabled, bool) or not isinstance(shortcut, str)
-                or shortcut not in SHORTCUTS or not isinstance(dota_terms, bool)):
+        if recording_mode is None:
+            recording_mode = self.settings["recording_mode"]
+        if (not isinstance(enabled, bool) or not self._valid_shortcut(shortcut)
+                or not isinstance(dota_terms, bool) or recording_mode not in ("hold", "toggle")):
             raise ValueError("Invalid dictation settings")
-        settings = {"enabled": enabled, "shortcut": shortcut, "dota_terms": dota_terms}
+        settings = {
+            "enabled": enabled, "shortcut": shortcut, "dota_terms": dota_terms, "recording_mode": recording_mode,
+        }
         if self.settings != settings:
             temp = self.settings_path.with_suffix(".tmp")
             temp.write_text(json.dumps(settings), encoding="utf-8")
             temp.replace(self.settings_path)
             shortcut_changed = enabled != self.settings["enabled"] or shortcut != self.settings["shortcut"]
+            mode_changed = recording_mode != self.settings["recording_mode"]
             self.settings = settings
             if shortcut_changed:
-                self._configure_controller()
-                if self.job is not None and not self.job.done() and not self.test:
-                    self.job.cancel()
+                self._configure_shortcut()
+            if shortcut_changed or mode_changed:
+                self._cancel_game_dictation()
             self._update()
         return self._snapshot()
 
@@ -128,20 +157,33 @@ class Plugin:
             self._update()
         return self._snapshot()
 
-    def _controller_status(self, status):
-        if status != self.controller_status:
+    def _shortcut_status(self, keyboard, status):
+        if not self.settings["enabled"] and status != "disabled":
+            return
+        if keyboard == (self.settings["shortcut"] in KEY_SHORTCUTS) and status != self.controller_status:
             self.controller_status = status
             self._update()
 
     def _press(self):
-        self._begin(test=False)
-
-    def _release(self):
-        if not self.test and self.stop_recording is not None:
+        if not self.settings["enabled"]:
+            return
+        if self.phase == "idle":
+            self._begin(test=False)
+        elif self.phase == "recording" and not self.test and self.settings["recording_mode"] == "toggle":
             self.stop_recording.set()
 
-    def _disconnect(self):
-        if self.phase == "recording" and not self.test and self.job is not None:
+    def _release(self):
+        if not self.test and self.stop_recording is not None and self.settings["recording_mode"] == "hold":
+            self.stop_recording.set()
+
+    def _disconnect(self, keyboard):
+        if self.phase == "recording" and keyboard == (self.settings["shortcut"] in KEY_SHORTCUTS):
+            # A stop already requested by the user can still deliver a transcript.
+            if not self.stop_recording.is_set():
+                self._cancel_game_dictation()
+
+    def _cancel_game_dictation(self):
+        if self.job is not None and not self.job.done() and not self.test:
             self.job.cancel()
 
     def _begin(self, test):
@@ -150,7 +192,12 @@ class Plugin:
         self.phase = "recording"
         self.test = test
         self.stop_recording = asyncio.Event()
-        self.message = "正在录音并识别，最多 20 秒。" if test else "正在录音并识别 · 松开快捷键完成输入"
+        if test:
+            self.message = "正在录音并识别，最多 20 秒。"
+        elif self.settings["recording_mode"] == "toggle":
+            self.message = "正在录音并识别 · 再按一次快捷键完成输入"
+        else:
+            self.message = "正在录音并识别 · 松开快捷键完成输入"
         self.job = asyncio.create_task(self._dictate(self.stop_recording, test))
         self.job.add_done_callback(self._finish)
         self._update()
@@ -190,7 +237,7 @@ class Plugin:
             dota_terms = self.settings["dota_terms"] and (test or target.app == DOTA2_APP_ID)
             result = await recognize(self.plugin_dir, stop, self._finalize_recognition, dota_terms)
             if result is None:
-                self.message = "没听清语音，请按住快捷键再说一遍。" if not test else "没听清语音，请重新试录。"
+                self.message = "没听清语音，请录一段完整的话再试。"
             elif not result:
                 self.message = "没有识别出文字。"
             else:

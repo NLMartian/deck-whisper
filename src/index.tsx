@@ -5,14 +5,16 @@ import {
 import { useEffect, useState } from "react";
 import { FaMicrophone } from "react-icons/fa";
 
-const shortcuts = ["L4", "R4", "L5", "R5", "L4+R4", "L5+R5"] as const;
-type Shortcut = (typeof shortcuts)[number];
+const backButtons = ["L4", "R4", "L5", "R5", "L4+R4", "L5+R5"];
+type RecordingMode = "hold" | "toggle";
+type ShortcutSource = "back" | "keyboard";
 type Status = {
   revision: number;
   enabled: boolean;
-  shortcut: Shortcut;
+  shortcut: string;
   dota_terms: boolean;
-  controller: "disabled" | "waiting" | "ready" | "permission";
+  recording_mode: RecordingMode;
+  controller: "disabled" | "waiting" | "ready" | "permission" | "waiting_game" | "keyboard_unavailable";
   phase: "idle" | "recording" | "recognizing";
   test: boolean;
   message: string;
@@ -20,7 +22,10 @@ type Status = {
 };
 
 const getStatus = callable<[], Status>("get_status");
-const setSettings = callable<[enabled: boolean, shortcut: Shortcut, dotaTerms: boolean], Status>("set_settings");
+const getKeyboardKeys = callable<[], string[]>("get_keyboard_keys");
+const setSettings = callable<[
+  enabled: boolean, shortcut: string, dotaTerms: boolean, recordingMode: RecordingMode,
+], Status>("set_settings");
 const toggleTest = callable<[], Status>("toggle_test");
 const copyTranscript = callable<[], Status>("copy_transcript");
 const statusEvent = "dictation_status";
@@ -30,10 +35,13 @@ const controllerMessages: Record<Status["controller"], string> = {
   waiting: "正在等待 Steam Deck 内置手柄",
   ready: "快捷键就绪",
   permission: "Decky 无法读取内置手柄，请检查 SteamOS 的设备权限",
+  waiting_game: "进入游戏后，键盘快捷键就绪",
+  keyboard_unavailable: "当前游戏窗口的键盘快捷键不可用",
 };
 
 function Content() {
   const [status, setStatus] = useState<Status>();
+  const [keyboardKeys, setKeyboardKeys] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
@@ -44,8 +52,11 @@ function Content() {
   useEffect(() => {
     let active = true;
     const listener = addEventListener<[Status]>(statusEvent, applyStatus);
-    void getStatus().then((next) => {
-      if (active) applyStatus(next);
+    void Promise.all([getStatus(), getKeyboardKeys()]).then(([next, keys]) => {
+      if (active) {
+        applyStatus(next);
+        setKeyboardKeys(keys);
+      }
     }).catch(() => {
       if (active) setError("无法连接语音输入服务，请从 Decky 重新加载插件。");
     });
@@ -67,6 +78,14 @@ function Content() {
     }
   }
 
+  function saveSettings(changes: Partial<Pick<Status, "enabled" | "shortcut" | "dota_terms" | "recording_mode">>) {
+    if (!status) return;
+    const next = { ...status, ...changes };
+    void run(() => setSettings(next.enabled, next.shortcut, next.dota_terms, next.recording_mode));
+  }
+
+  const shortcutSource: ShortcutSource = status && !backButtons.includes(status.shortcut) ? "keyboard" : "back";
+
   return (
     <>
       <PanelSection title="语音输入">
@@ -77,17 +96,45 @@ function Content() {
               description={controllerMessages[status.controller]}
               checked={status.enabled}
               disabled={busy}
-              onChange={(enabled) => void run(() => setSettings(enabled, status.shortcut, status.dota_terms))}
+              onChange={(enabled) => saveSettings({ enabled })}
+            />
+          </PanelSectionRow>
+          <PanelSectionRow>
+            <DropdownItem
+              label="快捷键来源"
+              rgOptions={[
+                { data: "back", label: "Steam Deck 背键" },
+                { data: "keyboard", label: "键盘 / Steam Input" },
+              ]}
+              selectedOption={shortcutSource}
+              disabled={busy || keyboardKeys.length === 0}
+              onChange={({ data }) => {
+                if (data !== shortcutSource) saveSettings({ shortcut: data === "keyboard" ? "F8" : "L4" });
+              }}
             />
           </PanelSectionRow>
           <PanelSectionRow>
             <DropdownItem
               label="录音快捷键"
-              description="聚焦游戏文本框，长按说话，松开后粘贴简体中文。"
-              rgOptions={shortcuts.map((shortcut) => ({ data: shortcut, label: shortcut }))}
+              description={shortcutSource === "keyboard" ? "将 Steam Input 菜单项映射为同一个键。" : undefined}
+              rgOptions={(shortcutSource === "keyboard" ? keyboardKeys : backButtons)
+                .map((shortcut) => ({ data: shortcut, label: shortcut }))}
               selectedOption={status.shortcut}
               disabled={busy}
-              onChange={({ data }) => void run(() => setSettings(status.enabled, data, status.dota_terms))}
+              onChange={({ data }) => saveSettings({ shortcut: data })}
+            />
+          </PanelSectionRow>
+          <PanelSectionRow>
+            <DropdownItem
+              label="录音方式"
+              description={status.recording_mode === "hold" ? "按住录音，松开后输入。" : "按一次开始，再按一次结束并输入。"}
+              rgOptions={[
+                { data: "hold", label: "按住录音" },
+                { data: "toggle", label: "短按切换" },
+              ]}
+              selectedOption={status.recording_mode}
+              disabled={busy}
+              onChange={({ data }) => saveSettings({ recording_mode: data as RecordingMode })}
             />
           </PanelSectionRow>
           <PanelSectionRow>
@@ -96,7 +143,7 @@ function Content() {
               description="在 Dota 2 和面板试录中修正常见同音误写。"
               checked={status.dota_terms}
               disabled={busy || status.phase !== "idle"}
-              onChange={(dotaTerms) => void run(() => setSettings(status.enabled, status.shortcut, dotaTerms))}
+              onChange={(dotaTerms) => saveSettings({ dota_terms: dotaTerms })}
             />
           </PanelSectionRow>
           <PanelSectionRow>
