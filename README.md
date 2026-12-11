@@ -4,14 +4,14 @@ Deck Whisper 是一个用于 Steam Deck 游戏模式的 Decky 插件。长按背
 
 ## 安装与使用
 
-1. 将 `deck-whisper-0.2.0.zip` 复制到 Steam Deck。已安装 Decky Loader 的设备可以在游戏模式下打开 `…` → Decky → 设置 → 通用，启用开发者模式。
+1. 将 `deck-whisper-0.2.1.zip` 复制到 Steam Deck。已安装 Decky Loader 的设备可以在游戏模式下打开 `…` → Decky → 设置 → 通用，启用开发者模式。
 2. 在 Decky 设置的开发者页面选择 **Install Plugin from ZIP File**，选中 ZIP 并安装。
 3. 打开 Decky 的 **Deck Whisper** 面板，确认快捷键已启用。默认是 **L4**，可改为 **R4、L5、R5、L4+R4 或 L5+R5**。如果想先确认麦克风和简体中文识别，可以点 **试录普通话**，说完后再点 **停止试录并识别**。
 4. 回到游戏，打开聊天、搜索或其他文本框。按住所绑定的背键说话，松开后等待识别和粘贴。一次最多录音 20 秒，粘贴后可以自行检查并发送。
 
 ## Dota 2 术语纠错
 
-面板中的 **Dota 2 术语纠错** 默认开启，应用于 Steam 上的 Dota 2（App ID `570`）和面板试录。它在识别后替换术语表中明确列出的同音误写，例如把「开悟抓人」写成「开雾抓人」，把「黑黄仗」写成「黑皇杖」。术语表在 `py_modules/deck_whisper/dota2_terms.tsv`，每行第一列是输出写法，其余列是可匹配的误写。
+面板中的 **Dota 2 术语纠错** 默认开启，应用于 Steam 上的 Dota 2（App ID `570`）和面板试录。术语表覆盖「小黑」「牛头」「大屁股」「VS」「PA」等英雄简称，以及「A杖」「龙心」「跳刀」「BKB」「分身斧」等物品简称。它会把「龙芯」纠正为「龙心」，将模型拆开的 `v s` 和 `p a` 拼回 `VS` 和 `PA`。词表在 `py_modules/deck_whisper/dota2_terms.tsv`，每行第一列是输出写法，其余列是可匹配的误写。
 
 识别采用 Paraformer 的贪心解码，术语表在简体转换后执行字面匹配。Paraformer 可能输出没有标点的连续文字。[sherpa-onnx 模型说明](https://k2-fsa.github.io/sherpa/onnx/pretrained_models/online-paraformer/paraformer-models.html) · [Dota 2 中文官网](https://www.dota2.com.cn/article/details/20260325/220463.html)
 
@@ -29,6 +29,7 @@ Deck Whisper 是一个用于 Steam Deck 游戏模式的 Decky 插件。长按背
 ```sh
 pnpm install --frozen-lockfile
 pnpm typecheck
+python3 -m unittest discover -s tests
 pnpm package
 ```
 
